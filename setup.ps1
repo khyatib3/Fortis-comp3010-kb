@@ -1,7 +1,14 @@
 # Fortis Desktop setup script (Windows)
 # Usage:  right-click -> Run with PowerShell, or:  powershell -ExecutionPolicy Bypass -File setup.ps1
+
+# global error handling variable means any error will cause the script to terminate immediately
 $ErrorActionPreference = "Stop"
 
+# helper function which  lets native programs to keep running 
+# ignoring the any errors and disregarding the global error handling variable
+# first saves the current action prefernce and sets it to "CONTINUe"
+#then executes the command
+# then restores the previous action preference
 function Invoke-Native {
     param([scriptblock]$Command)
     $prev = $ErrorActionPreference
@@ -73,7 +80,9 @@ if ($LASTEXITCODE -ne 0) {
     }
 
     if (Test-Path "$venvPy") {
-        & $venvPy -m pip uninstall --disable-pip-version-check --yes llama_cpp_python 2>$null | Out-Null
+        Invoke-Native{
+            & $venvPy -m pip uninstall --disable-pip-version-check --yes llama_cpp_python 2>$null | Out-Null
+        }
         $LASTEXITCODE = 0
     }
 
@@ -95,7 +104,7 @@ if ($LASTEXITCODE -ne 0) {
         & $venvPy -m pip install --disable-pip-version-check --quiet --only-binary :all: llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
         if ((Test-LlamaImport)) { $ok = $true }
         if ($ok) {
-            Write-Host "  [ok] Engine installed (CPU)"
+            Write-Host "  [ok] Engine installed (CPU)" 
         } else {
             Write-Host "       CPU wheel unavailable - cleaning up and trying PyPI (may build from source)..."
             & $venvPy -m pip uninstall --disable-pip-version-check --yes llama_cpp_python 2>$null | Out-Null
@@ -135,7 +144,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 5. offline self-test (fast, no model download)
-Write-Host "  [..] Running offline sanity tests..."
+Write-Host "  [..] Running offline sanity tests..." # reached this checkpoint
 $env:EMBEDDING_BACKEND = "hash-stub"
 Invoke-Native { & $venvPy -m pytest desktop\tests\ -q --no-header 2>&1 } | Select-Object -Last 15
 if ($LASTEXITCODE -ne 0) {
