@@ -10,7 +10,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-
+# shared testing resource -- fake/mock LLM with canned replies
 @pytest.fixture(autouse=True)
 def stub_llm(monkeypatch):
     async def fake_chat(messages, temperature=0.2, json_mode=False):
@@ -43,8 +43,11 @@ def stub_llm(monkeypatch):
     monkeypatch.setattr("core.analysis.chat", fake_chat)
     monkeypatch.setattr("core.routers.chat.chat", fake_chat)
     monkeypatch.setattr("core.routers.chat.chat_stream", fake_chat_stream)
+    # The test supplies deterministic fake report data, so allow the report
+    # pipeline even though the offline engine itself resolves to the stub backend.
+    monkeypatch.setattr("core.report_intent.is_stub_backend", lambda: False)
 
-
+# shared testing resource -- fake client for testing purposes
 @pytest.fixture
 def client():
     from server.app import app as server_app
@@ -68,14 +71,23 @@ def _chat(client: TestClient, eng_id: str, message: str, history=None):
 # ---- persistence of turns -----------------------------------------------------
 
 def test_chat_turn_is_persisted_and_restorable(client):
+    # make a new engagment for Company Hist Co and name Persist
+    # send two messages to the assistant for this engagement 
+    # check that both messages were successfully sent
     eng = _make_engagement(client, "Hist Co", "Persist")
     r1 = _chat(client, eng["id"], "what risks are in the config?")
     assert r1.status_code == 200
     r2 = _chat(client, eng["id"], "and the IAM policy?")
     assert r2.status_code == 200
-
+    
+    # get chat history for Hist's Persist engagement
     hist = client.get(f"/chat/history/{eng['id']}")
     assert hist.status_code == 200
+    
+    # get the turns from the chat history
+    # check the turn of roles shows sucessful user and assistant conversation relay
+    # check that the content of the turns matches the messages sent and received
+    # check there are timestamos for each turn
     turns = hist.json()["turns"]
     assert [t["role"] for t in turns] == ["user", "assistant", "user", "assistant"]
     assert turns[0]["content"] == "what risks are in the config?"
@@ -85,11 +97,20 @@ def test_chat_turn_is_persisted_and_restorable(client):
 
 
 def test_stream_turn_is_persisted(client):
+    # make an engagement for Hist Co and name Stream Persist
+    # send a message to assistant with this engagement ID
+    # check message was successfully sent and received
+    # check the length of the response text is greater than 0 to ensure a response was created
     eng = _make_engagement(client, "Hist Co", "Stream Persist")
     resp = client.post("/chat/stream", json={"engagement_id": eng["id"], "message": "what risks?"})
     assert resp.status_code == 200
     assert len(resp.text) > 0
-
+    
+    # get hist's chat history for this engagement
+    # get the individual turns from the chat history
+    # again check turn of roles shows successful user and assistant conversation relay
+    # then check that content of assistant's turns matches the response text from above
+    #   for accurate persistence of the assistant's response
     hist = client.get(f"/chat/history/{eng['id']}")
     turns = hist.json()["turns"]
     assert [t["role"] for t in turns] == ["user", "assistant"]
@@ -107,19 +128,34 @@ def test_history_is_scoped_per_engagement(client):
     assert [t["content"] for t in ha if t["role"] == "user"] == ["question for A"]
     assert [t["content"] for t in hb if t["role"] == "user"] == ["question for B"]
 
-
+# point of failure for this test
 def test_report_turns_are_persisted_too(client):
+    # set up an engagement as company Hist Co
+    # engagement name is report turn
     eng = _make_engagement(client, "Hist Co", "Report Turn")
     import io as _io
-    client.post(
+    
+    # upload a txt file
+    # store the password in 
+    # assign an engagement id to the file upload
+    upload = client.post(
         "/upload",
         files={"file": ("doc.txt", _io.BytesIO(b"password=hunter2\n"), "text/plain")},
         data={"engagement_id": eng["id"]},
     )
+    assert upload.status_code == 200, upload.text
+    
+    # generate a report fromt he uploaded file referring to the engagement ID
+    # check that the report generation was successful by checking status code
+    # check that the message returned contains "Security report generated"
     resp = client.post("/chat/stream", json={"engagement_id": eng["id"], "message": "generate a report"})
     assert resp.status_code == 200
     assert "Security report generated" in resp.text
-
+    
+    # get the chat history for this engagement 
+    # check that the turn has the user's entry and the assistant's entry
+    # check that that report generation was persisted in chat history 
+    #   by checking the content contains successful report generation message
     turns = client.get(f"/chat/history/{eng['id']}").json()["turns"]
     assert [t["role"] for t in turns] == ["user", "assistant"]
     assert "Security report generated" in turns[1]["content"]
