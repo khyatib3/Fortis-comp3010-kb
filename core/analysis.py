@@ -23,6 +23,7 @@ router) don't need to know or care which path ran.
 """
 import json
 import logging
+import re
 from typing import List, Dict, Tuple
 
 from . import vectorstore, store, progress
@@ -232,16 +233,54 @@ async def _call_json_once(system_prompt: str, user_content: str) -> Dict:
 
 
 def _parse_json_response(text: str) -> Dict:
-    import re
-    pattern = r"```(?:json)?\s*(.*?)\s*```"
-    match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
-    if match:
-        text = match.group(1)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        text = re.sub(r",(\s*[}\]])", r"\1", text)
-        data = json.loads(text)
+    """Parse the model's JSON reply robustly.
+
+    The full text is tried first, then only an outer fence or the outermost
+    braces are unwrapped -- never an inner code fence. (A report diagram
+    often arrives as a fenced block inside the JSON string; extracting that
+    inner fence first discarded the actual report and made the retry fail
+    the same way.) strict=False also tolerates literal newlines/tabs inside
+    string values, which small models emit despite json_mode.
+    """
+    text = (text or "").strip()
+    candidates = []
+    outer_fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+    if outer_fence:
+        candidates.append(outer_fence.group(1).strip())
+    candidates.append(text)
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        inner = text[start:end + 1]
+        if inner not in candidates:
+            candidates.append(inner)
+
+    data = None
+    last_error = None
+    for candidate in candidates:
+        repaired = re.sub(r",(\s*[}\]])", r"\1", candidate)
+        for strict in (True, False):
+            for attempt in (candidate, repaired):
+                try:
+                    parsed = json.loads(attempt, strict=strict)
+                except json.JSONDecodeError as exc:
+                    last_error = exc
+                    continue
+                if isinstance(parsed, dict):
+                    data = parsed
+                    break
+            if data is not None:
+                break
+        if data is not None:
+            break
+    if data is None:
+        raise last_error or ValueError("Analysis model returned empty output")
+
+    diagram = data.get("diagram")
+    if isinstance(diagram, str):
+        fence = re.match(r"^```(?:mermaid)?\s*(.*?)\s*```$", diagram.strip(), re.DOTALL | re.IGNORECASE)
+        if fence:
+            diagram = fence.group(1).strip()
+        data["diagram"] = diagram
     if "diagram" in data and data["diagram"] is not None:
         if not is_valid_mermaid(data["diagram"]):
             logger.warning("Invalid mermaid diagram in LLM response; setting to None")
