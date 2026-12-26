@@ -27,18 +27,18 @@ _cuda_broken: bool = False
 
 
 def _resolve_device() -> str:
-    """Pick the encode device once per process. 'cuda' when an NVIDIA GPU is
-    present, else 'cpu'. Downgrades permanently to 'cpu' after a CUDA failure
-    at model load or first encode (e.g. driver mismatch or CUDA wheel missing
-    for torch)."""
+    """Pick the encode device once per process. 'cuda' when PyTorch can use
+    CUDA, else 'cpu'. Downgrades permanently to 'cpu' after a CUDA failure
+    at model load or first encode (e.g. driver mismatch or a CPU-only torch
+    build)."""
     global _resolved_device, _cuda_broken
     if _resolved_device:
         return _resolved_device
     device = "cpu"
     try:
-        from engine.hardware import can_use_cuda
+        from engine.hardware import torch_cuda_available
 
-        if can_use_cuda() and not _cuda_broken:
+        if torch_cuda_available() and not _cuda_broken:
             device = "cuda"
     except Exception:
         device = "cpu"

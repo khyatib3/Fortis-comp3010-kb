@@ -89,27 +89,34 @@ On later runs: `[ok] Dependencies present`. If this step fails it prints
 `[X] Dependency install failed - check internet connection` — see
 Troubleshooting below.
 
-**Step 4 — Local AI engine (llama.cpp)** (~2 minutes, ~200 MB)
+**Step 4 — Local AI engine (llama.cpp)** (~2–5 minutes, ~200 MB CPU / ~1.2 GB CUDA)
 
-This is where the script decides between GPU and CPU:
+This is where the script decides between GPU and CPU. On an NVIDIA machine the
+CUDA wheel links against CUDA 12 runtime DLLs (cublas/cudart), so setup installs
+those from PyPI as well. A wheel only counts as GPU-accelerated when it reports
+`llama_supports_gpu_offload()`; a CPU wheel is never marked as CUDA.
 
 - With an NVIDIA GPU:
 
   ```
-  [..] Installing the local AI engine (llama.cpp, ~200 MB)...
-       NVIDIA GPU detected - trying the CUDA build first...
-  [ok] Engine installed (GPU-accelerated)
+  [..] Installing the local AI engine (llama.cpp)...
+       NVIDIA GPU detected - installing the CUDA wheel and CUDA 12 runtime (one-time, ~1.2 GB)...
+  [ok] Engine installed (GPU-accelerated, verified CUDA support)
   ```
 
-- Without an NVIDIA GPU (or if the CUDA build is unavailable):
+  An existing CPU-only wheel on an NVIDIA machine is replaced automatically:
+  `[..] Existing AI engine is CPU-only on an NVIDIA machine - upgrading to the CUDA build...`
+
+- Without an NVIDIA GPU (or if CUDA verification fails):
 
   ```
   [ok] Engine installed (CPU)
   ```
 
-  along with `CUDA build unavailable - falling back to CPU (slower but works)`
+  along with `CUDA wheel failed verification - cleaning up and falling back to CPU (slower but works)...`
   in the fallback case. CPU mode is fully supported — inference is just
-  slower. On later runs: `[ok] AI engine present`.
+  slower. On later runs: `[ok] AI engine present (GPU-accelerated)` or
+  `[ok] AI engine present (CPU)`.
 
 **Step 5 — Offline self-tests** (~1–2 minutes, no model download)
 
@@ -282,8 +289,9 @@ then starts Fortis.
 
 - On Apple Silicon (M1–M4) the engine runs CPU-only via llama.cpp/Metal; the
   4B tier is the practical ceiling.
-- With an NVIDIA GPU on Linux, the script tries the CUDA build first and falls
-  back to CPU otherwise.
+- With an NVIDIA GPU on Linux, the script tries the CUDA build first, verifies
+  GPU offload support, and falls back to CPU otherwise (without marking the
+  install as CUDA-accelerated).
 - Data lives in `~/.local/share/Fortis` (or `$XDG_DATA_HOME/Fortis` if set),
   with the same subfolders as Windows: `models/`, `chroma/`, `uploads/`,
   `reports/`, `engagements.sqlite3`.

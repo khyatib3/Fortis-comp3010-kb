@@ -1,14 +1,16 @@
 """
 Offline tests of GPU device resolution for retrieval models.
 
-When a CUDA-capable NVIDIA GPU is present, the sentence-transformers
+When PyTorch reports CUDA is available, the sentence-transformers
 embedding model and the cross-encoder reranker are loaded on device="cuda";
 a CUDA failure at model load or first encode transparently rebuilds the
 model on device="cpu" and the downgrade is remembered for the rest of the
-process. No torch, no GPU, no model download: the sentence_transformers
-module is faked in sys.modules (real package imported or not) and
-engine.hardware.can_use_cuda is monkeypatched (see conftest.py for the
-offline environment).
+process. This is independent of the llama.cpp wheel: a CUDA llama-cpp
+build with a CPU-only torch must still run retrieval on CPU. No torch, no
+GPU, no model download: the sentence_transformers module is faked in
+sys.modules (real package imported or not) and
+engine.hardware.torch_cuda_available is monkeypatched (see conftest.py for
+the offline environment).
 """
 import sys
 import types
@@ -80,7 +82,7 @@ def _enable_real_backend(monkeypatch):
 
 
 def _cuda(monkeypatch, value):
-    monkeypatch.setattr("engine.hardware.can_use_cuda", lambda: value)
+    monkeypatch.setattr("engine.hardware.torch_cuda_available", lambda: value)
 
 
 def _ctor_recording(recorder, make):
@@ -141,7 +143,7 @@ def test_embedding_no_gpu_stays_cpu(fake_st, monkeypatch):
 def test_embedding_cuda_probe_failure_stays_cpu(fake_st, monkeypatch):
     _enable_real_backend(monkeypatch)
     monkeypatch.setattr(
-        "engine.hardware.can_use_cuda",
+        "engine.hardware.torch_cuda_available",
         lambda: (_ for _ in ()).throw(Exception("hardware probe exploded")),
     )
     devices = []
@@ -152,6 +154,34 @@ def test_embedding_cuda_probe_failure_stays_cpu(fake_st, monkeypatch):
     embeddings.embed_texts(["hello"])
 
     assert devices == ["cpu"]
+
+
+def test_embedding_llama_cuda_does_not_select_cuda_for_cpu_torch(fake_st, monkeypatch):
+    _enable_real_backend(monkeypatch)
+    monkeypatch.setattr("engine.hardware.can_use_cuda", lambda: True)
+    _cuda(monkeypatch, False)
+    devices = []
+    fake_st.SentenceTransformer = _ctor_recording(
+        devices, lambda device: _StubModel(device)
+    )
+
+    embeddings.embed_texts(["hello"])
+
+    assert devices == ["cpu"], "llama.cpp CUDA support must not imply torch CUDA"
+    assert embeddings._resolved_device == "cpu"
+
+
+def test_rerank_llama_cuda_does_not_select_cuda_for_cpu_torch(fake_st, monkeypatch):
+    monkeypatch.setattr(rerank, "is_available", lambda: True)
+    monkeypatch.setattr("engine.hardware.can_use_cuda", lambda: True)
+    _cuda(monkeypatch, False)
+    devices = []
+    fake_st.CrossEncoder = _ctor_recording(devices, lambda device: _StubEncoder(device))
+
+    hits = [{"text": f"hit {i}"} for i in range(5)]
+    rerank.rerank("q", hits, 2)
+
+    assert devices == ["cpu"], "llama.cpp CUDA support must not imply torch CUDA"
 
 
 def test_embedding_cpu_load_failure_propagates(fake_st, monkeypatch):

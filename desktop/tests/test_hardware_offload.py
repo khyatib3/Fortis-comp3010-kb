@@ -342,17 +342,77 @@ def test_hardware_status_reports_cpu_when_cuda_load_collapsed(engine_state, monk
 def test_backend_wheel_variants(monkeypatch):
     import engine.llama_engine as le
     fake = types.ModuleType("llama_cpp")
+    fake.llama_supports_gpu_offload = lambda: True
 
     monkeypatch.setitem(sys.modules, "llama_cpp", fake)
-    monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: True)
     assert le._backend_wheel() == "cuda"
 
-    monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: False)
+    fake.llama_supports_gpu_offload = lambda: False
     assert le._backend_wheel() == "cpu"
 
+    def _boom():
+        raise RuntimeError("CUDA probe failed")
+
+    fake.llama_supports_gpu_offload = _boom
+    assert le._backend_wheel() == "cpu", "probe failure must not claim CUDA"
+
     monkeypatch.setitem(sys.modules, "llama_cpp", None)
-    monkeypatch.setattr("engine.hardware.cuda_marker_exists", lambda: True)
     assert le._backend_wheel() == "none"
+
+
+def test_can_use_cuda_requires_marker_gpu_and_real_wheel_support(monkeypatch):
+    from engine import hardware
+
+    monkeypatch.setattr(hardware, "_vram_gb", lambda: 8.0)
+    monkeypatch.setattr(hardware, "cuda_marker_exists", lambda: True)
+    monkeypatch.setattr(hardware, "llama_cpp_supports_gpu", lambda: False)
+    assert hardware.can_use_cuda() is False, "stale marker on a CPU wheel must not claim CUDA"
+
+    monkeypatch.setattr(hardware, "llama_cpp_supports_gpu", lambda: True)
+    assert hardware.can_use_cuda() is True
+
+    monkeypatch.setattr(hardware, "cuda_marker_exists", lambda: False)
+    assert hardware.can_use_cuda() is False, "unverified install must not claim CUDA"
+
+    monkeypatch.setattr(hardware, "cuda_marker_exists", lambda: True)
+    monkeypatch.setattr(hardware, "_vram_gb", lambda: 0.0)
+    assert hardware.can_use_cuda() is False, "no NVIDIA GPU means no CUDA"
+
+
+def test_llama_cpp_supports_gpu_reads_wheel_capability(monkeypatch):
+    from engine import hardware
+
+    fake = types.ModuleType("llama_cpp")
+    fake.llama_supports_gpu_offload = lambda: True
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake)
+    assert hardware.llama_cpp_supports_gpu() is True
+
+    fake.llama_supports_gpu_offload = lambda: False
+    assert hardware.llama_cpp_supports_gpu() is False
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", None)
+    assert hardware.llama_cpp_supports_gpu() is False
+
+
+def test_torch_cuda_available_reads_torch_state(monkeypatch):
+    from engine import hardware
+
+    fake = types.ModuleType("torch")
+    fake.cuda = types.SimpleNamespace(is_available=lambda: True)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert hardware.torch_cuda_available() is True
+
+    fake.cuda.is_available = lambda: False
+    assert hardware.torch_cuda_available() is False
+
+    def _boom():
+        raise RuntimeError("torch CUDA probe failed")
+
+    fake.cuda.is_available = _boom
+    assert hardware.torch_cuda_available() is False
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert hardware.torch_cuda_available() is False
 
 
 # ---- model_status without llama_cpp ------------------------------------------

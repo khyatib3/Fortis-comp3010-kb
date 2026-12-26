@@ -9,9 +9,9 @@ A transient failure (first-predict OOM, disk hiccup) does not disable
 reranking permanently: the model is retried until _RERANK_MAX_FAILURES
 load/score failures have accumulated for the process.
 
-Device: the cross-encoder runs on CUDA when engine.hardware reports a
-usable NVIDIA GPU; a CUDA failure at load or predict permanently downgrades
-the process to CPU.
+Device: the cross-encoder runs on CUDA when PyTorch reports CUDA is
+available; a CUDA failure at load or predict permanently downgrades the
+process to CPU.
 """
 import logging
 from functools import lru_cache
@@ -30,17 +30,17 @@ _cuda_broken: bool = False
 
 
 def _resolve_device() -> str:
-    """Pick the reranker device once per process. 'cuda' when an NVIDIA GPU
-    is present, else 'cpu'. Downgrades permanently to 'cpu' after a CUDA
+    """Pick the reranker device once per process. 'cuda' when PyTorch can
+    use CUDA, else 'cpu'. Downgrades permanently to 'cpu' after a CUDA
     failure at model load."""
     global _resolved_device, _cuda_broken
     if _resolved_device:
         return _resolved_device
     device = "cpu"
     try:
-        from engine.hardware import can_use_cuda
+        from engine.hardware import torch_cuda_available
 
-        if can_use_cuda() and not _cuda_broken:
+        if torch_cuda_available() and not _cuda_broken:
             device = "cuda"
     except Exception:
         device = "cpu"

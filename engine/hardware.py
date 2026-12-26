@@ -5,17 +5,93 @@ Detects, best-effort and without hard dependencies:
 - NVIDIA VRAM, total and free (pynvml if available, else nvidia-smi CLI)
 - system RAM
 - logical core count (hyperthreading-adjusted estimate for worker threads)
-- CUDA availability for llama.cpp (presence of an NVIDIA driver is treated
-  as the proxy; whether the installed wheel actually has CUDA is checked by
-  the setup script at install time and recorded to a marker file)
+- CUDA availability for llama.cpp (an NVIDIA GPU, a verified setup marker,
+  and the installed llama_cpp wheel actually reporting GPU offload support)
+- PyTorch CUDA availability for sentence-transformers embeddings/reranking
+  (asked of torch itself, independently of the llama.cpp wheel)
 """
 import ctypes
 import os
 import platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, List
+
+_DLL_HANDLES: List[object] = []
+_DLL_PATHS_ADDED: bool = False
+
+
+def prepare_cuda_dll_search_path() -> None:
+    """Make CUDA runtime DLLs discoverable on Windows before loading llama.cpp.
+
+    The prebuilt llama-cpp-python CUDA wheel depends on cublas64_12.dll,
+    cublasLt64_12.dll and cudart64_12.dll but does not bundle them. They can
+    come from a system CUDA Toolkit (CUDA_PATH) or the pip-installed
+    nvidia-cuda-runtime-cu12 / nvidia-cublas-cu12 packages. Register those
+    folders with Windows' DLL loader and PATH. No-op on other platforms or
+    when called repeatedly.
+    """
+    global _DLL_PATHS_ADDED
+    if sys.platform != "win32" or _DLL_PATHS_ADDED:
+        return
+    _DLL_PATHS_ADDED = True
+
+    candidates: List[str] = []
+    cuda_path = os.environ.get("CUDA_PATH")
+    if cuda_path:
+        candidates.extend([os.path.join(cuda_path, "bin"), os.path.join(cuda_path, "lib")])
+
+    try:
+        import nvidia  # type: ignore
+
+        for base in list(getattr(nvidia, "__path__", [])):
+            for pkg in ("cuda_runtime", "cublas", "cuda_nvrtc"):
+                candidates.append(os.path.join(base, pkg, "bin"))
+    except Exception:
+        pass
+
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if add_dll_directory is None:
+        return
+    seen = set()
+    for path in candidates:
+        norm = os.path.normcase(os.path.abspath(path))
+        if norm in seen or not os.path.isdir(path):
+            continue
+        seen.add(norm)
+        try:
+            _DLL_HANDLES.append(add_dll_directory(path))
+            os.environ["PATH"] = path + os.pathsep + os.environ.get("PATH", "")
+        except OSError:
+            pass
+
+
+def llama_cpp_supports_gpu() -> bool:
+    """True when the installed llama_cpp wheel actually has CUDA offload."""
+    prepare_cuda_dll_search_path()
+    try:
+        import llama_cpp
+
+        check = getattr(llama_cpp, "llama_supports_gpu_offload", None)
+        return bool(check()) if callable(check) else False
+    except Exception:
+        return False
+
+
+def torch_cuda_available() -> bool:
+    """True only when PyTorch itself can use CUDA.
+
+    sentence-transformers embeddings/reranking need torch's CUDA build,
+    which is independent of llama.cpp's CUDA wheel: a CUDA llama-cpp wheel
+    can be installed alongside a CPU-only torch. Never raises."""
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
 
 
 @dataclass
@@ -32,10 +108,11 @@ def cuda_marker_exists() -> bool:
 
 
 def can_use_cuda() -> bool:
-    """True when the llama-cpp wheel is believed to have CUDA support: an
-    NVIDIA GPU is present AND the install-time marker was written by the
-    setup script (which verified the CUDA wheel imported)."""
-    return _vram_gb() > 0.0 and cuda_marker_exists()
+    """True when CUDA can actually be used for llama.cpp: an NVIDIA GPU is
+    present, setup recorded a verified CUDA install marker, and the installed
+    llama_cpp build reports GPU offload support. Checking the wheel directly
+    prevents a stale marker from making status claim CUDA on a CPU-only wheel."""
+    return _vram_gb() > 0.0 and cuda_marker_exists() and llama_cpp_supports_gpu()
 
 
 def free_vram_gb() -> float:

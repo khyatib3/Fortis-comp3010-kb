@@ -75,16 +75,21 @@ def model_status() -> Optional[str]:
 
 
 def _backend_wheel() -> str:
-    """Which llama-cpp wheel flavor is usable: "cuda" when the verified CUDA
-    marker exists and llama_cpp imports, "cpu" when llama_cpp imports without
-    the marker, "none" when there is no llama_cpp at all."""
+    """Which llama-cpp wheel flavor is installed: "cuda" when llama_cpp
+    reports GPU offload support, "cpu" when it imports without CUDA support,
+    "none" when there is no llama_cpp at all."""
+    try:
+        from engine.hardware import prepare_cuda_dll_search_path
+        prepare_cuda_dll_search_path()
+    except Exception:
+        pass
     try:
         import llama_cpp  # noqa: F401
     except Exception:
         return "none"
     try:
-        from engine.hardware import cuda_marker_exists
-        return "cuda" if cuda_marker_exists() else "cpu"
+        check = getattr(llama_cpp, "llama_supports_gpu_offload", None)
+        return "cuda" if callable(check) and check() else "cpu"
     except Exception:
         return "cpu"
 
@@ -197,6 +202,11 @@ def _load_sync() -> None:
     if _STATE["model"] is not None and _STATE["path"] == path:
         return  # already loaded
     try:
+        try:
+            from engine.hardware import prepare_cuda_dll_search_path
+            prepare_cuda_dll_search_path()
+        except Exception:
+            pass
         from llama_cpp import Llama
 
         n_threads = _resolved_threads()
