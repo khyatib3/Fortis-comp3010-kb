@@ -44,6 +44,11 @@ FRAMEWORK_PROBE_QUERIES = [
 
 # ---- Prompts ----------------------------------------------------------
 
+# change made to flat system and reduced system prompt:
+# a new rule was added to tell the ai model to only put
+# the framework's identifier in FRAMEWORK 
+# and put the control ID in control_id
+# this was done to add extra layer of normalisation at source
 FLAT_SYSTEM_PROMPT = """You are Fortis, a senior cybersecurity consultant. You will be \
 given excerpts from a client's uploaded documents/configs/code plus relevant security \
 framework controls. Produce a structured security assessment as JSON ONLY -- no prose \
@@ -62,7 +67,7 @@ Respond with a single JSON object matching exactly this shape:
       "description": string,
       "evidence": string,
       "source_file": string or null,
-      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | null,
+      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | "MITRE_ATTACK" | "CIS_BENCHMARKS" | "ISO_27001" | "PCI_DSS" | "SOC_2" | "GDPR" | "HIPAA" | "NIST_800-53" | "CWE_TOP25",
       "control_id": string or null,
       "remediation": string
     }
@@ -78,6 +83,7 @@ not supported by the evidence.
 - If the material is entirely benign, it is valid to return zero findings and note that \
 in the executive summary.
 - Map to a framework control only when there's a clear match; otherwise use null.
+- "framework" must be exactly one identifier from the list above (e.g. "NIST_800-53"), never a framework plus control ID. Put the control/sub-control reference in "control_id" (e.g. framework "NIST_800-53", control_id "AC-3").
 - evidence must quote or closely paraphrase the specific excerpt that triggered the finding.
 - diagram: include ONLY if the reviewed documents clearly describe a system architecture or \
 data flow. Must be a simple mermaid flowchart TD or flowchart LR block source (no fences \
@@ -132,7 +138,7 @@ Respond with a single JSON object matching exactly this shape:
       "description": string,
       "evidence": string,
       "source_file": string or null,
-      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | null,
+      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | "MITRE_ATTACK" | "CIS_BENCHMARKS" | "ISO_27001" | "PCI_DSS" | "SOC_2" | "GDPR" | "HIPAA" | "NIST_800-53" | "CWE_TOP25",
       "control_id": string or null,
       "remediation": string
     }
@@ -148,6 +154,7 @@ Rules:
 one finding rather than repeating it.
 - Add remediation advice for every finding -- the map step did not include this.
 - Map to a framework control only when there's a clear match; otherwise use null.
+- "framework" must be exactly one identifier from the list above (e.g. "NIST_800-53"), never a framework plus control ID. Put the control/sub-control reference in "control_id" (e.g. framework "NIST_800-53", control_id "AC-3").
 - diagram: include ONLY if the reviewed documents clearly describe a system architecture or \
 data flow. Must be a simple mermaid flowchart TD or flowchart LR block source (no fences \
 inside the JSON string, no @{...} shape syntax, quoted labels, under ~15 nodes). Otherwise null.

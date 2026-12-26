@@ -99,9 +99,13 @@ def client():
     ("pdf", ".pdf", lambda b: b[:4] == b"%PDF"),
 ])
 def test_stream_report_request_writes_file_to_report_dir(client, fmt, suffix, check):
+    # make fake engagement and upload a file via helper function
     eng = _make_engagement(client, "Chat Export Co", f"Stream {fmt}")
     _upload(client, eng["id"], "password=hunter2\n")
 
+    # get previous reports in the directory
+    # then call chat endpoint to generate a report
+    # ensure response was successful 
     before = _reports_before()
     resp = client.post(
         "/chat/stream",
