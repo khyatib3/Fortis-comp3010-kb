@@ -16,6 +16,13 @@ Hugging Face:
 - HIERARCHICAL_THRESHOLD_TOKENS / MAP_BATCH_TOKENS are set low so tests can
   trigger the map-reduce analysis path with small fixtures instead of
   needing genuinely huge documents.
+- FORTIS_DATA_DIR / FORTIS_MODELS_DIR point at the same temp root so tests
+  never touch the real %APPDATA%/Fortis data (model selection state,
+  downloads, DB, Chroma, uploads, reports).
+- FORTIS_LLM_BACKEND=llama: tests that expect non-stub report generation
+  must not depend on whether the user's real model folder happens to contain
+  a GGUF. Tests always monkeypatch the LLM functions; stub-gate tests
+  explicitly override is_stub_backend to True.
 - The LLM itself (core.llm.chat) is monkeypatched per-test in
   test_integration.py, not stubbed here, since different tests need
   different canned responses.
@@ -25,6 +32,10 @@ import tempfile
 
 _tmp = tempfile.mkdtemp(prefix="fortis-test-")
 
+
+os.environ["FORTIS_DATA_DIR"] = _tmp
+os.environ["FORTIS_MODELS_DIR"] = os.path.join(_tmp, "models")
+os.environ["FORTIS_LLM_BACKEND"] = "llama"
 os.environ["EMBEDDING_BACKEND"] = "hash-stub"
 os.environ["DB_PATH"] = os.path.join(_tmp, "engagements.sqlite3")
 os.environ["CHROMA_PERSIST_DIR"] = os.path.join(_tmp, "chroma")

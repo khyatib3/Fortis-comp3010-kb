@@ -122,22 +122,32 @@ TIERS: Dict[str, dict] = {
     },
 }
 
-_STATE_FILE = os.path.join(settings.models_dir, "active_model.json")
 _DOWNLOADING: dict = {"tier": None, "progress": 0.0, "error": None, "done": True}
 _LOCK = threading.Lock()
 
 
 # ---- Active model state ---------------------------------------------------
+# reads the settings' models directory at call time
+def _state_file() -> str:
+    """Resolve the state file from current settings so tests/overrides that
+    change settings.models_dir never write to the real user model folder."""
+    return os.path.join(settings.models_dir, "active_model.json")
+
+# reads the saved path without needing the file to exist
+def _stored_selection() -> Optional[str]:
+    """Path recorded in active_model.json, regardless of whether it exists."""
+    try:
+        with open(_state_file()) as f:
+            return json.load(f).get("path")
+    except Exception:
+        return None
+
 
 def current_selection() -> Optional[str]:
     """Absolute path of the selected GGUF, if it exists on disk."""
-    try:
-        with open(_STATE_FILE) as f:
-            path = json.load(f).get("path")
-        if path and os.path.isfile(path):
-            return path
-    except Exception:
-        pass
+    path = _stored_selection()
+    if path and os.path.isfile(path):
+        return path
     return None
 
 
@@ -153,7 +163,8 @@ def current_tier() -> Optional[str]:
 
 
 def set_selection(path: str) -> None:
-    with open(_STATE_FILE, "w") as f:
+    os.makedirs(settings.models_dir, exist_ok=True)
+    with open(_state_file(), "w") as f:
         json.dump({"path": os.path.abspath(path)}, f)
 
 
@@ -264,8 +275,11 @@ def remove_model(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
-    if current_selection() == path:
+    # Check the stored path rather than current_selection(): the file we just
+    # deleted no longer exists, which would make current_selection() return None.
+    stored = _stored_selection()
+    if stored and os.path.abspath(stored) == os.path.abspath(path):
         try:
-            os.remove(_STATE_FILE)
+            os.remove(_state_file())
         except OSError:
             pass
