@@ -5,6 +5,7 @@ review (e.g. keep config blocks / code functions together where possible).
 """
 import os
 import csv
+import io
 import json
 import re
 from typing import List
@@ -40,11 +41,8 @@ def extract_text(file_path: str) -> str:
     if ext in CODE_EXTENSIONS or ext in (".txt", ".md"):
         return _extract_plaintext(file_path)
 
-    # Fallback: try plaintext decode, otherwise refuse
-    try:
-        return _extract_plaintext(file_path)
-    except UnicodeDecodeError:
-        raise ValueError(f"Unsupported or binary file type: {ext}")
+    # Fallback: only plain UTF-8 text is accepted; binaries are refused
+    return _extract_plaintext(file_path)
 
 
 def _extract_pdf(path: str) -> str:
@@ -91,17 +89,36 @@ def _extract_xlsx(path: str) -> str:
 
 
 def _extract_csv(path: str) -> str:
+    text = _read_utf8_text(path)
     parts = []
-    with open(path, newline="", encoding="utf-8", errors="ignore") as f:
-        reader = csv.reader(f)
-        for row in reader:
-            parts.append(" | ".join(row))
+    for row in csv.reader(io.StringIO(text, newline="")):
+        parts.append(" | ".join(row))
     return "\n".join(parts)
 
 
+def _read_utf8_text(path: str) -> str:
+    """Read a text file strictly so binary uploads are refused.
+
+    The old ``errors="replace"`` fallback silently turned arbitrary binary
+    content (NUL bytes, compressed archives, executables) into replacement
+    characters and indexed it as a document. Reject NUL bytes and invalid
+    UTF-8 instead; plain UTF-8 (with optional BOM) still reads identically.
+    """
+    ext = os.path.splitext(path)[1].lower() or "unknown"
+    with open(path, "rb") as f:
+        raw = f.read()
+    if b"\x00" in raw:
+        raise ValueError(f"Unsupported or binary file type: {ext} is not a text file")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Unsupported or binary file type: {ext} is not valid UTF-8 text"
+        ) from exc
+
+
 def _extract_plaintext(path: str) -> str:
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    return _read_utf8_text(path)
 
 
 def chunk_text(

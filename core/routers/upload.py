@@ -30,6 +30,13 @@ def _safe_disk_filename(name: str) -> str:
     return base[:_MAX_FILENAME_LENGTH] or "upload.bin"
 
 
+def _remove_failed_upload(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 @router.post("")
 async def upload_file(
     file: UploadFile = File(...),
@@ -51,11 +58,14 @@ async def upload_file(
     try:
         text = extract_text(save_path)
     except ValueError as e:
+        _remove_failed_upload(save_path)
         raise HTTPException(400, str(e))
     except Exception as e:
+        _remove_failed_upload(save_path)
         raise HTTPException(400, f"Could not parse file: {type(e).__name__}: {e}")
 
     if not text.strip():
+        _remove_failed_upload(save_path)
         raise HTTPException(422, "No extractable text found in this file.")
 
     display_name = _safe_disk_filename(_clean_filename(file.filename)) or file.filename
