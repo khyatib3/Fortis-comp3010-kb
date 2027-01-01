@@ -46,6 +46,17 @@ async def command(req: CommandRequest):
     reply = orch.handle_command(req.text)
     if reply is None:
         raise HTTPException(400, "Not a recognized command. Try /engagements, /new-engagement, /use, /whoami, /close-engagement.")
+    # Persist the exchange like a normal chat turn, against whichever
+    # engagement is active after the command ran (e.g. /use, /new-engagement).
+    # Best-effort: a failed write must not break the command reply.
+    try:
+        from core import store
+        eng = orch.active_engagement()
+        if eng:
+            store.append_chat_message(eng["id"], "user", req.text)
+            store.append_chat_message(eng["id"], "assistant", reply)
+    except Exception:
+        pass
     return {"text": reply}
 
 

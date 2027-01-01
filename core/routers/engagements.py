@@ -43,7 +43,10 @@ async def create_engagement(req: EngagementCreate):
 
 @router.get("")
 async def list_engagements(client_id: Optional[str] = None):
-    return store.list_engagements(client_id)
+    engagements = store.list_engagements(client_id)
+    for engagement in engagements:
+        engagement["files"] = vectorstore.list_engagement_files(engagement["id"])
+    return engagements
 
 
 @router.get("/{engagement_id}")

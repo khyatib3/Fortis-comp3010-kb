@@ -463,6 +463,7 @@ async function loadEngagements() {
     renderEngagements();
     updateComposerState();
     await restoreChatHistory();
+    await refreshFiles();
   } catch (e) { status('Failed to load engagements: ' + e.message, true); }
 }
 
@@ -552,11 +553,19 @@ async function refreshFiles() {
   } catch { /* keep old title */ }
 }
 
+function activeEngagement() {
+  return engagements.find(e => e.id === activeId) || null;
+}
+
 function updateComposerState() {
-  $('btn-send').disabled = busy || !activeId;
-  $('input').style.opacity = activeId ? '1' : '.5';
-  $('input').style.pointerEvents = activeId ? 'auto' : 'none';
+  const eng = activeEngagement();
+  const closed = !!(eng && eng.status === 'closed');
+  $('btn-send').disabled = busy || !activeId || closed;
+  $('input').style.opacity = activeId && !closed ? '1' : '.5';
+  $('input').style.pointerEvents = activeId && !closed ? 'auto' : 'none';
   $('clear-chat-btn').style.display = activeId ? '' : 'none';
+  const toggle = $('btn-close-eng');
+  if (toggle) toggle.textContent = closed ? 'Reopen engagement' : 'Close active engagement';
 }
 
 /* ---------- chat ---------- */
@@ -581,6 +590,20 @@ function status(msg, isErr = false) {
   el.style.color = isErr ? 'var(--err)' : 'var(--muted)';
 }
 
+// Report download links must leave the app shell (pywebview) instead of
+// navigating the window. One delegated listener covers streamed replies,
+// slash-command replies, and history restored after a restart alike.
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest ? ev.target.closest('a[href^="/report/download/"]') : null;
+  if (!a) return;
+  ev.preventDefault();
+  const href = a.getAttribute('href');
+  fetch('/api/open-external', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: location.origin + href }),
+  }).catch(() => { location.href = href; });
+});
+
 async function send() {
   if (busy) return;
   if (!activeId) {
@@ -590,6 +613,11 @@ async function send() {
   const input = $('input');
   const text = input.value.trim();
   if (!text) return;
+  const activeEng = activeEngagement();
+  if (activeEng && activeEng.status === 'closed' && !text.startsWith('/')) {
+    status('This engagement is closed — reopen it (sidebar button) to chat.', true);
+    return;
+  }
   input.value = ''; input.style.height = 'auto';
   busy = true;
   updateComposerState();
@@ -644,20 +672,6 @@ async function send() {
     history.push({ role: 'user', content: text });
     history.push({ role: 'assistant', content: acc });
     if (history.length > 16) history = history.slice(-16);
-    // report download links must leave the app shell (pywebview) instead of
-    // navigating the window; open them in the system browser
-    const lastBubble = bubble;
-    if (lastBubble && lastBubble.querySelector('a[href^="/report/download/"]')) {
-      lastBubble.querySelectorAll('a[href^="/report/download/"]').forEach((a) => {
-        a.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          fetch('/api/open-external', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: location.origin + a.getAttribute('href') }),
-          }).catch(() => { location.href = a.getAttribute('href'); });
-        });
-      });
-    }
     status('');
   } catch (e) {
     if (bubble) { bubble.innerHTML = renderMd('⚠️ ' + (e.message || 'Request failed')); enhanceMermaid(bubble); }
@@ -671,6 +685,8 @@ async function send() {
 $('btn-attach').onclick = () => $('file-input').click();
 $('file-input').onchange = async () => {
   if (!activeId) { status('Create an engagement first.', true); return; }
+  const engForUpload = activeEngagement();
+  if (engForUpload && engForUpload.status === 'closed') { status('This engagement is closed — reopen it to attach documents.', true); $('file-input').value = ''; return; }
   for (const file of $('file-input').files) {
     status('Ingesting ' + file.name + '…');
     const fd = new FormData();
@@ -776,17 +792,20 @@ $('btn-close-eng').onclick = async () => {
   if (!activeId) { status('No active engagement to close.', true); return; }
   const eng = engagements.find(e => e.id === activeId);
   if (!eng) return;
-  const confirmed = confirm(`Close engagement "${eng.client_name} — ${eng.name}"?\n\nThis marks the engagement closed. Documents and reports are kept.`);
+  const reopen = eng.status === 'closed';
+  const confirmed = confirm(reopen
+    ? `Reopen engagement "${eng.client_name} — ${eng.name}"?\n\nThis marks the engagement active again so chat and uploads work.`
+    : `Close engagement "${eng.client_name} — ${eng.name}"?\n\nThis marks the engagement closed. Documents and reports are kept.`);
   if (!confirmed) return;
   try {
     await api(`/engagements/${activeId}/status`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'closed' }),
+      body: JSON.stringify({ status: reopen ? 'active' : 'closed' }),
     });
     await loadEngagements();
-    status('Engagement closed.');
+    status(reopen ? 'Engagement reopened.' : 'Engagement closed.');
   } catch (e) {
-    status('Close failed: ' + e.message, true);
+    status((reopen ? 'Reopen failed: ' : 'Close failed: ') + e.message, true);
   }
 };
 
