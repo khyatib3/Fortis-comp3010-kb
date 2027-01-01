@@ -25,17 +25,29 @@ bash setup.sh
 ```
 
 Then in the app: **⚙ Model** → pick a tier (a suggestion is pre-marked for
-your hardware; the ~3.4 GB download happens once) → **+ New engagement** →
-attach a document (📎) → chat.
+your hardware; clicking a tier downloads it from Hugging Face, once per
+tier) → **+ New engagement** → attach a document (📎) → chat. The first
+document retrieval also downloads the embedding model (and, at the
+default `standard` RAG level on machines with 8 GB+ RAM, the reranker —
+see below), so first run needs network access; everything is local
+afterwards.
 
-## Model tiers (Qwen3.5, llama.cpp GGUF, auto-suggested by hardware)
+## Model tiers (llama.cpp GGUF, auto-suggested by hardware)
 
-| Tier | Size | Runs on |
-|---|---|---|
-| 0.8B | ~1.0 GB | anything |
-| 2B | ~2.7 GB | 8 GB RAM |
-| 4B *(default)* | ~3.4 GB | 4 GB+ VRAM or 16 GB RAM |
-| 9B | ~6.6 GB | 8 GB+ VRAM |
+| Tier | Size | Runs on | Roles |
+|---|---|---|---|
+| Qwen3.5 0.8B | ~1.0 GB | 4 GB+ RAM | chat |
+| Qwen3.5 2B | ~2.7 GB | 8 GB+ RAM | chat, OSINT |
+| Qwen3.5 4B | ~3.4 GB | 3.5 GB+ VRAM or 16 GB+ RAM | chat, GRC, OSINT |
+| Llama 3.2 3B | ~1.9 GB | 2 GB+ VRAM or 8 GB+ RAM | chat, GRC |
+| Qwen2.5-Coder 1.5B | ~1.0 GB | 4 GB+ RAM (CPU ok) | code |
+| Qwen2.5-Coder 3B | ~1.9 GB | 2 GB+ VRAM or 8 GB+ RAM | code |
+| Llama 3.1 8B Q3 | ~3.9 GB | 5.5 GB+ VRAM or 16 GB+ RAM | chat, GRC, CTI (12k context) |
+| Qwen2.5-Coder 7B Q3 | ~3.7 GB | 5.5 GB+ VRAM or 16 GB+ RAM | code (12k context) |
+| DeepSeek-R1 Distill 7B Q3 | ~3.6 GB | 5.5 GB+ VRAM or 16 GB+ RAM | OSINT, CTI |
+
+Tiers that list a VRAM floor also run on CPU when the RAM floor is met
+(slower); the model picker enables exactly the tiers your machine can run.
 
 ## RAG modes
 
@@ -43,10 +55,18 @@ Retrieval quality is tiered via `RAG_LEVEL` (see `.env.example`):
 
 - **basic** — dense embeddings only (the original behavior).
 - **standard** *(default)* — adds hybrid BM25+RRF keyword retrieval, chunk
-  enrichment headers, and heuristic query condensation. Pure Python, no
-  model — runs on any hardware.
-- **full** — adds LLM query condensation and cross-encoder reranking;
-  reranking auto-disables below 8 GB RAM.
+  enrichment headers, heuristic query condensation, and cross-encoder
+  reranking. Reranking auto-disables below 8 GB RAM; set
+  `RERANK_BACKEND=none` to disable it (and its first-use model download)
+  entirely.
+- **full** — standard plus LLM query condensation.
+
+Note: every level uses an embedding model (`BAAI/bge-small-en-v1.5` by
+default, downloaded on first use), and `standard`/`full` additionally
+download the reranker (`BAAI/bge-reranker-base`) on first use when RAM
+allows. For fully offline dev/test runs, `EMBEDDING_BACKEND=hash-stub`
+with `RERANK_BACKEND=none` avoids all downloads (retrieval quality is
+then keyword-only).
 
 ## Architecture
 
@@ -72,8 +92,8 @@ Retrieval quality is tiered via `RAG_LEVEL` (see `.env.example`):
 
 - `core/` is the battle-tested RAG backend, reused as a library (same API,
   same report schema, same offline test suite - run with 'python -m pytest desktop/tests/'.
-- `engine/` replaces Ollama with in-process llama.cpp; models are Qwen3.5
-  Q4_K_M GGUFs pulled from Hugging Face with resume support.
+- `engine/` replaces Ollama with in-process llama.cpp; models are the GGUF
+  tiers listed above, pulled from Hugging Face with resume support.
 - `server/` adds the UI-facing API (model picker, slash commands) and the
   chat interface (streaming, markdown tables, engagement sidebar, report
   generation from chat).
@@ -107,8 +127,11 @@ python -m server.app --port 8757     # same UI at http://127.0.0.1:8757
   The persona says so if asked.
 
 Privacy: everything — models, documents, chat history, reports — stays in
-`%APPDATA%\Fortis` (or `~/.local/share/Fortis`). Nothing is sent anywhere;
-there are no telemetry or cloud calls.
+`%APPDATA%\Fortis` (or `~/.local/share/Fortis`). The app itself sends
+nothing anywhere and makes no telemetry or cloud calls; the only network
+use is the one-time model downloads described above (tier GGUF when you
+pick it in the Model dialog, embedding/reranker models on first
+retrieval), after which everything runs offline.
 
 ## Repo layout
 

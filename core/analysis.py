@@ -389,6 +389,33 @@ async def generate_security_report(engagement_id: str, focus_instructions: str =
     return report
 
 
+def _flat_fits_context(engagement_id: str, doc_tokens: int) -> bool:
+    """True when the whole flat prompt (documents + framework block +
+    system prompt + engagement header) fits the budget, leaving room
+    for the JSON output inside the model context window. The budget is
+    min(MAX_CONTEXT_TOKENS, n_ctx - output reserve); falling back to
+    True on estimation errors preserves the old threshold-only routing."""
+    def _tokens_or_zero(make_text) -> int:
+        try:
+            return _token_count(make_text())
+        except Exception:
+            return 0
+
+    prompt_tokens = (
+        doc_tokens
+        + _tokens_or_zero(_framework_context_block)
+        + _token_count(FLAT_SYSTEM_PROMPT)
+        + _tokens_or_zero(lambda: _engagement_header(engagement_id))
+    )
+    budget = settings.max_context_tokens
+    window_budget = settings.n_ctx - 3072  # JSON output reserve
+    if window_budget > 0:
+        budget = min(budget, window_budget)
+    if budget <= 0:
+        return True
+    return prompt_tokens <= budget
+
+
 async def _generate_security_report_inner(engagement_id: str, focus_instructions: str = "") -> SecurityReport:
     filenames = vectorstore.list_engagement_files(engagement_id)
     if not filenames:
@@ -399,7 +426,7 @@ async def _generate_security_report_inner(engagement_id: str, focus_instructions
         for chunk in vectorstore.get_document_chunks(engagement_id, filename):
             total_tokens += _token_count(chunk)
 
-    if total_tokens <= settings.hierarchical_threshold_tokens:
+    if total_tokens <= settings.hierarchical_threshold_tokens and _flat_fits_context(engagement_id, total_tokens):
         logger.info(
             "Engagement %s: %d tokens <= threshold, using flat analysis pass",
             engagement_id, total_tokens,

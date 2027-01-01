@@ -3,7 +3,7 @@ LLM engine abstraction for Fortis Desktop.
 
 Two implementations behind one interface:
 
-- llama backend: real inference via llama-cpp-python on a local Qwen3.5 GGUF
+- llama backend: real inference via llama-cpp-python on a local GGUF tier
   (engine/llama_engine.py). Uses create_chat_completion so the model's own
   chat template (and any reasoning tags) are handled by llama.cpp.
 - stub backend: deterministic offline replies for tests/no-model demos

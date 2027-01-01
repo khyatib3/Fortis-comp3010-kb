@@ -113,8 +113,9 @@ class Settings:
     # ---- RAG upgrade ----
     # Tiers: "basic" = dense-only retrieval (original behavior);
     # "standard" = + hybrid BM25/RRF, chunk enrichment, heuristic query
-    # condensation (no extra LLM call); "full" = + LLM condensation and
-    # cross-encoder reranking (auto-disabled below rerank_min_ram_gb).
+    # condensation (no extra LLM call) and cross-encoder reranking
+    # (auto-disabled below rerank_min_ram_gb or when RERANK_BACKEND=none);
+    # "full" = standard + LLM condensation.
     rag_level: str = os.getenv("RAG_LEVEL", "standard")
     rerank_model: str = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-base")
     rerank_backend: str = os.getenv("RERANK_BACKEND", "sentence-transformers")  # "none" disables

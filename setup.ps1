@@ -194,7 +194,8 @@ Write-Host "  [ok] Self-tests passed"
 
 Write-Host ""
 Write-Host "  Setup complete. Starting Fortis..." -ForegroundColor Green
-Write-Host "  (First chat message downloads the AI model - about 3.4 GB, one time.)"
+Write-Host "  (In the app, pick a tier in the Model dialog to download the AI model once;"
+Write-Host "   first document use may also download the embedding/reranker models.)"
 Write-Host ""
 if ($NoLaunch) {
     Write-Host "  Launch skipped (-NoLaunch). Run: $venvPy desktop\app.py"

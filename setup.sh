@@ -126,6 +126,7 @@ echo "  [ok] Self-tests passed"
 
 echo ""
 echo "  Setup complete. Starting Fortis..."
-echo "  (First chat message downloads the AI model - about 3.4 GB, one time.)"
+echo "  (In the app, pick a tier in the Model dialog to download the AI model once;"
+echo "   first document use may also download the embedding/reranker models.)"
 echo ""
 exec "$VPY" desktop/app.py
