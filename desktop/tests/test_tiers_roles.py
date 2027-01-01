@@ -19,7 +19,7 @@ def test_tiers_catalog_has_all_nine_ids():
 
 def test_tiers_catalog_entry_keys():
     from engine.model_manager import TIERS
-    required_keys = {"repo", "quant", "size_gb", "min_vram_gb", "n_ctx", "roles", "label", "match"}
+    required_keys = {"repo", "quant", "size_gb", "min_vram_gb", "min_ram_gb", "n_ctx", "roles", "label", "match"}
     for tier_id, entry in TIERS.items():
         assert set(entry.keys()) == required_keys, f"Tier {tier_id} has wrong keys"
 
@@ -110,6 +110,8 @@ def test_tier_status_includes_extended_keys(temp_models_dir):
         assert "active" in entry
         assert "roles" in entry
         assert "min_vram_gb" in entry
+        assert "min_ram_gb" in entry
+        assert "runnable" in entry
         assert "n_ctx" in entry
 
 

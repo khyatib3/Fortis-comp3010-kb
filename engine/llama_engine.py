@@ -46,16 +46,14 @@ def current_model_path() -> Optional[str]:
     except Exception:
         pass
     try:
-        ggufs = [
-            f for f in os.listdir(settings.models_dir) if f.lower().endswith(".gguf")
-        ]
-        if ggufs:
-            newest = max(
-                ggufs,
-                key=lambda f: os.path.getmtime(os.path.join(settings.models_dir, f)),
-            )
-            return os.path.join(settings.models_dir, newest)
-    except OSError:
+        # Recursive scan: hf_hub_download(local_dir=...) nests GGUFs under a
+        # repo subfolder, and list_local_models already walks recursively.
+        from engine.model_manager import list_local_models
+        local = list_local_models()
+        if local:
+            newest = max(local, key=lambda m: os.path.getmtime(m["path"]))
+            return newest["path"]
+    except Exception:
         pass
     return None
 
@@ -69,7 +67,7 @@ def model_status() -> Optional[str]:
     if current_model_path() is None:
         return (
             "No model file found. Use the model picker in the app to download "
-            "a Qwen3.5 GGUF (tiers: 0.8B / 2B / 4B / 9B), or set FORTIS_MODEL_PATH."
+            "a GGUF tier (0.8B-8B, see the Model dialog), or set FORTIS_MODEL_PATH."
         )
     return None  # loadable on demand
 
@@ -199,6 +197,15 @@ def _load_sync() -> None:
     if path is None:
         _STATE["error"] = "no model file available"
         return
+    # Tier context (e.g. 12k for the 8B/7B tiers) must apply however the
+    # model was selected — download, picker, or restart — unless the user
+    # pinned FORTIS_N_CTX explicitly.
+    if not os.getenv("FORTIS_N_CTX"):
+        try:
+            from engine.model_manager import apply_tier_context_for_path
+            apply_tier_context_for_path(path)
+        except Exception:
+            pass
     if _STATE["model"] is not None and _STATE["path"] == path:
         return  # already loaded
     try:
@@ -292,6 +299,13 @@ def ensure_loaded() -> None:
             _load_sync()
 
 
+async def ensure_loaded_async() -> None:
+    """ensure_loaded() off the event loop: first load can take seconds and
+    must not freeze health checks or other requests while it runs."""
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, ensure_loaded)
+
+
 def _clean(text: str) -> str:
     """Strips reasoning fences if a model emits them despite chat templating."""
     if "</think>" in text:
@@ -328,7 +342,7 @@ async def chat(
     json_mode: bool = False,
     max_tokens: int | None = None,
 ) -> str:
-    ensure_loaded()
+    await ensure_loaded_async()
     llm = _STATE["model"]
     loop = asyncio.get_running_loop()
     # Resolve the default outside the executor closure: assigning to
@@ -350,7 +364,7 @@ async def chat(
 async def chat_stream(
     messages: List[Dict[str, str]], temperature: float = 0.2
 ):
-    ensure_loaded()
+    await ensure_loaded_async()
     llm = _STATE["model"]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()

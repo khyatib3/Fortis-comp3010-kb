@@ -61,7 +61,7 @@ async def model_status():
         "hardware": hardware_info,
         "suggested_tier": suggest_tier(hw),
         "suggested_tiers": suggest_tiers(hw),
-        "tiers": model_manager.tier_status(),
+        "tiers": model_manager.tier_status(hw),
         "active_model": model_manager.current_selection(),
         "loaded": engine.llama_engine._STATE["model"] is not None,
         "load_error": engine.llama_engine._STATE["error"],
@@ -77,14 +77,17 @@ class TierRequest(BaseModel):
 async def model_download(tier: str):
     if tier not in model_manager.TIERS:
         raise HTTPException(400, f"Unknown tier '{tier}'")
-    # already downloaded? just select it
-    for m in model_manager.list_local_models():
-        if f"-{tier}-" in m["name"] or f"-{tier}." in m["name"]:
-            model_manager.set_selection(m["path"])
-            return {"status": "already_downloaded", "path": m["path"]}
+    # already downloaded? just select it (same match patterns tier_status uses)
+    existing = model_manager.find_downloaded_tier(tier)
+    if existing:
+        model_manager.apply_tier_context(tier)
+        model_manager.set_selection(existing)
+        return {"status": "already_downloaded", "path": existing}
     prog = model_manager.download_progress()
-    if not prog["done"] and prog["tier"] == tier:
-        return {"status": "in_progress"}
+    if not prog["done"]:
+        if prog.get("tier") == tier:
+            return {"status": "in_progress"}
+        return {"status": "busy", "active_tier": prog.get("tier")}
     threading.Thread(target=_download_worker, args=(tier,), daemon=True).start()
     return {"status": "started"}
 
@@ -115,26 +118,22 @@ class SelectRequest(BaseModel):
 @api.post("/model/select")
 async def model_select(req: SelectRequest):
     if req.tier:
-        for m in model_manager.list_local_models():
-            name_lower = m["name"].lower()
-            if req.tier in model_manager.TIERS:
-                match_patterns = model_manager.TIERS[req.tier].get("match", [f"-{req.tier}-", f"-{req.tier}."])
-                if any(p in name_lower for p in match_patterns):
+        found = model_manager.find_downloaded_tier(req.tier)
+        if found:
+            req.path = found
+        elif req.tier in model_manager.TIERS:
+            raise HTTPException(404, f"Tier '{req.tier}' is not downloaded yet.")
+        else:
+            # unknown tier id: fall back to a path containing it
+            for m in model_manager.list_local_models():
+                if req.tier.lower() in m["name"].lower():
                     req.path = m["path"]
                     break
-            elif f"-{req.tier}-" in name_lower or f"-{req.tier}." in name_lower:
-                req.path = m["path"]
-                break
-        else:
-            raise HTTPException(404, f"Tier '{req.tier}' is not downloaded yet.")
+            else:
+                raise HTTPException(404, f"Tier '{req.tier}' is not downloaded yet.")
     if not req.path or not os.path.isfile(req.path):
         raise HTTPException(404, "Model file not found.")
-    basename = os.path.basename(req.path).lower()
-    for tier_id, info in model_manager.TIERS.items():
-        if "match" in info and any(m in basename for m in info["match"]):
-            if "n_ctx" in info:
-                settings.n_ctx = info["n_ctx"]
-            break
+    model_manager.apply_tier_context_for_path(req.path)
     model_manager.set_selection(req.path)
     engine.llama_engine.unload()
     return {"status": "selected", "path": req.path, "n_ctx": settings.n_ctx}

@@ -35,6 +35,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 1.0,
         "min_vram_gb": 0.0,
+        "min_ram_gb": 4,
         "n_ctx": 8192,
         "roles": ["chat"],
         "label": "Qwen3.5 0.8B (fastest, any laptop)",
@@ -45,6 +46,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 2.7,
         "min_vram_gb": 0.0,
+        "min_ram_gb": 8,
         "n_ctx": 8192,
         "roles": ["chat", "osint"],
         "label": "Qwen3.5 2B (light)",
@@ -55,6 +57,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 3.4,
         "min_vram_gb": 3.5,
+        "min_ram_gb": 16,
         "n_ctx": 8192,
         "roles": ["chat", "grc", "osint"],
         "label": "Qwen3.5 4B (recommended default)",
@@ -65,6 +68,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 1.9,
         "min_vram_gb": 2.0,
+        "min_ram_gb": 8,
         "n_ctx": 8192,
         "roles": ["grc", "chat"],
         "label": "Llama 3.2 3B (low-VRAM laptops, long policy context)",
@@ -75,6 +79,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 1.0,
         "min_vram_gb": 0.0,
+        "min_ram_gb": 4,
         "n_ctx": 8192,
         "roles": ["code"],
         "label": "Qwen2.5-Coder 1.5B (code review on CPU-only machines)",
@@ -85,6 +90,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q4_k_m",
         "size_gb": 1.9,
         "min_vram_gb": 2.0,
+        "min_ram_gb": 8,
         "n_ctx": 8192,
         "roles": ["code"],
         "label": "Qwen2.5-Coder 3B (code review, 2GB+ VRAM)",
@@ -95,6 +101,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q3_k_m",
         "size_gb": 3.9,
         "min_vram_gb": 5.5,
+        "min_ram_gb": 16,
         "n_ctx": 12288,
         "roles": ["chat", "grc", "cti"],
         "label": "Llama 3.1 8B Q3 (RTX 4050-class, 12k context)",
@@ -105,6 +112,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q3_k_m",
         "size_gb": 3.7,
         "min_vram_gb": 5.5,
+        "min_ram_gb": 16,
         "n_ctx": 12288,
         "roles": ["code"],
         "label": "Qwen2.5-Coder 7B Q3 (deep code analysis)",
@@ -115,6 +123,7 @@ TIERS: Dict[str, dict] = {
         "quant": "q3_k_m",
         "size_gb": 3.6,
         "min_vram_gb": 5.5,
+        "min_ram_gb": 16,
         "n_ctx": 8192,
         "roles": ["osint", "cti"],
         "label": "DeepSeek-R1 Distill 7B Q3 (OSINT/CTI reasoning)",
@@ -186,8 +195,79 @@ def list_local_models() -> list:
         return []
 
 
-def tier_status() -> dict:
-    """tier_id -> {label, size_gb, downloaded, active, roles, min_vram_gb, n_ctx} for the UI picker."""
+def tier_fits_hardware(info: dict, hw) -> bool:
+    """True when a machine with hardware `hw` can run this tier.
+
+    Tiers advertise a VRAM floor for GPU offload and a RAM floor for
+    CPU inference. A tier is runnable when the GPU floor is met OR the
+    RAM floor is met, so CPU-only machines can still run larger tiers
+    slowly instead of being locked out entirely. Tiers with no VRAM
+    floor (min_vram_gb == 0) are CPU-first and require the RAM floor.
+    `hw` is an engine.hardware.Hardware (or None = unknown = fits)."""
+    if hw is None:
+        return True
+    ram = getattr(hw, "ram_gb", 0.0) or 0.0
+    vram = getattr(hw, "vram_gb", 0.0) or 0.0
+    min_ram = info.get("min_ram_gb", 0) or 0
+    min_vram = info.get("min_vram_gb", 0.0) or 0.0
+    if min_vram <= 0:
+        return ram >= min_ram
+    return vram >= min_vram or ram >= min_ram
+
+
+def tier_for_path(path: Optional[str]) -> Optional[str]:
+    """Tier id whose `match` patterns describe this GGUF filename, else None."""
+    if not path:
+        return None
+    name = os.path.basename(path).lower()
+    for tier_id, info in TIERS.items():
+        if any(m.lower() in name for m in info.get("match", [])):
+            return tier_id
+    return None
+
+
+def apply_tier_context_for_path(path: Optional[str]) -> Optional[int]:
+    """Sets settings.n_ctx from the tier this file belongs to. Returns it."""
+    tier_id = tier_for_path(path)
+    if tier_id and "n_ctx" in TIERS[tier_id]:
+        settings.n_ctx = TIERS[tier_id]["n_ctx"]
+        return settings.n_ctx
+    return None
+
+
+def apply_tier_context(tier_id: str) -> Optional[int]:
+    info = TIERS.get(tier_id)
+    if info and "n_ctx" in info:
+        settings.n_ctx = info["n_ctx"]
+        return settings.n_ctx
+    return None
+
+
+def find_downloaded_tier(tier_id: str) -> Optional[str]:
+    """Path of an already-downloaded GGUF for this tier, matched with the
+    same `match` patterns tier_status uses (case-insensitive). Single
+    source of truth for download-reuse and model/select."""
+    info = TIERS.get(tier_id)
+    if not info:
+        return None
+    patterns = [m.lower() for m in info.get("match", [])]
+    for m in list_local_models():
+        name = m["name"].lower()
+        if any(p in name for p in patterns):
+            return m["path"]
+    return None
+
+
+def tier_status(hw=None) -> dict:
+    """tier_id -> {label, size_gb, downloaded, active, roles, min_vram_gb,
+    min_ram_gb, runnable, n_ctx} for the UI picker. `runnable` reflects
+    tier_fits_hardware against `hw` (detected here when not supplied)."""
+    if hw is None:
+        try:
+            from engine.hardware import detect
+            hw = detect()
+        except Exception:
+            hw = None
     local = {m["name"].lower() for m in list_local_models()}
     active = current_selection()
     sel = active and os.path.basename(active).lower()
@@ -204,6 +284,8 @@ def tier_status() -> dict:
             "active": bool(active_match),
             "roles": info["roles"],
             "min_vram_gb": info["min_vram_gb"],
+            "min_ram_gb": info.get("min_ram_gb", 0),
+            "runnable": tier_fits_hardware(info, hw),
             "n_ctx": info["n_ctx"],
         }
     return out
@@ -231,24 +313,75 @@ def download_progress() -> dict:
     return dict(_DOWNLOADING)
 
 
+def _make_progress_tqdm_class(report: Callable[[float], None]):
+    """A silent tqdm_class for hf_hub_download that reports fractions.
+
+    huggingface_hub instantiates tqdm_class(total=..., initial=...) for
+    both the HTTP path (update(n) per chunk) and the Xet path (which
+    additionally calls update_transfer on an aggregated bar). Subclassing
+    HF's tqdm keeps its constructor contract (name/disable handling);
+    rendering is forced off since progress goes to the UI instead.
+    update_transfer is a no-op so Xet transfer bytes do not double-count
+    against the reconstruction bytes reported via update()."""
+    try:
+        from huggingface_hub.utils.tqdm import tqdm as _BaseTqdm
+    except Exception:  # pragma: no cover - very old huggingface_hub
+        from tqdm import tqdm as _BaseTqdm  # type: ignore
+
+    class _ProgressTqdm(_BaseTqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs.pop("name", None)
+            kwargs["disable"] = True
+            try:
+                super().__init__(*args, **kwargs)
+            except TypeError:
+                kwargs.pop("disable", None)
+                super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            # The bar is disabled (rendering suppressed), and a disabled
+            # tqdm ignores update() entirely, so advance the counter here.
+            if n is None:
+                n = 1
+            try:
+                self.n = (getattr(self, "n", 0) or 0) + n
+            except Exception:
+                pass
+            total = getattr(self, "total", None)
+            if total:
+                frac = max(0.0, min(1.0, (getattr(self, "n", 0) or 0) / total))
+                try:
+                    report(frac)
+                except Exception:
+                    pass
+
+        def update_transfer(self, n=1):
+            pass
+
+    return _ProgressTqdm
+
+
 def download_tier(tier_id: str, progress_cb: Optional[Callable[[float], None]] = None) -> str:
     """Downloads the tier's GGUF (resumable) and selects it. Blocking; call
-    from a worker thread. Returns the local path."""
+    from a worker thread. Returns the local path. Raises RuntimeError if
+    another tier download is already in progress, so concurrent requests
+    cannot clobber the single shared progress state."""
     if tier_id not in TIERS:
         raise ValueError(f"Unknown tier '{tier_id}'. Valid: {list(TIERS)}")
     repo = TIERS[tier_id]["repo"]
     with _LOCK:
+        if not _DOWNLOADING.get("done", True):
+            raise RuntimeError(
+                f"Another model download is already in progress ({_DOWNLOADING.get('tier')}); "
+                "wait for it to finish or fail first."
+            )
         _DOWNLOADING.update(tier=tier_id, progress=0.0, error=None, done=False)
     try:
         from huggingface_hub import hf_hub_download
 
         filename = _pick_gguf_file(repo, TIERS[tier_id]["quant"])
 
-        def hook(progress) -> None:
-            try:
-                frac = progress.fraction_completed if hasattr(progress, "fraction_completed") else 0.0
-            except Exception:
-                frac = 0.0
+        def report(frac: float) -> None:
             _DOWNLOADING["progress"] = frac
             if progress_cb:
                 progress_cb(frac)
@@ -257,9 +390,9 @@ def download_tier(tier_id: str, progress_cb: Optional[Callable[[float], None]] =
             repo_id=repo,
             filename=filename,
             local_dir=settings.models_dir,
-            resume_download=True,
-            tqdm_class=None,
+            tqdm_class=_make_progress_tqdm_class(report),
         )
+        apply_tier_context(tier_id)
         set_selection(path)
         _DOWNLOADING.update(progress=1.0, done=True)
         logger.info("Downloaded %s -> %s", filename, path)
